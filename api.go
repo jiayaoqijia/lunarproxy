@@ -27,12 +27,17 @@ type apiBackend struct {
 	upstreamKey string
 	name        string
 	healthAddr  string
+	// direct marks a remote OpenAI-compatible endpoint rather than the local
+	// zkapi daemon. Nothing sits between lunarproxy and the remote party, so
+	// lunarproxy itself enforces what may cross (see boundary.go).
+	direct bool
 }
 
-// newUpstreamProxy builds the reverse proxy that carries /v1 to the backend.
-func newUpstreamProxy(backend apiBackend) *httputil.ReverseProxy {
+// newUpstreamProxy builds the handler that carries /v1 to the backend: the
+// reverse proxy, behind the identity scrub when the backend is direct.
+func newUpstreamProxy(backend apiBackend) http.Handler {
 	target := backend.target
-	return &httputil.ReverseProxy{
+	proxy := &httputil.ReverseProxy{
 		Transport: backend.transport,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
@@ -49,6 +54,9 @@ func newUpstreamProxy(backend apiBackend) *httputil.ReverseProxy {
 			// client. Without the header the transport negotiates gzip on its
 			// own and hands back decoded bytes.
 			pr.Out.Header.Del("Accept-Encoding")
+			if backend.direct {
+				pr.Out.Header = directRequestHeader(pr.Out.Header)
+			}
 			if backend.upstreamKey != "" {
 				pr.Out.Header.Set("Authorization", "Bearer "+backend.upstreamKey)
 			}
@@ -58,6 +66,10 @@ func newUpstreamProxy(backend apiBackend) *httputil.ReverseProxy {
 			upstreamError(w, backend.name, perr.Error())
 		},
 	}
+	if backend.direct {
+		return scrubDirectBody(proxy)
+	}
+	return proxy
 }
 
 func serveAPI(listen string, backend apiBackend, apiKey string, mc *modelCache, rewriter requestRewriter) (func(), error) {
