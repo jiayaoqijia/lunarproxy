@@ -205,6 +205,16 @@ on serve), and embedded Arti's state/cache (`~/.local/state/shadenet/arti`,
   through verbatim.
 - `GET /healthz` → `{"lunarproxy":"ok","zkapi":"reachable|down","transport":{...}}`.
 - Optional `Authorization: Bearer <api_key>` on `/v1/*` when configured.
+- In direct mode with `--direct-api-key` and no `--api-key`, `/v1/*` refuses
+  requests from web pages: anything carrying an `Origin` header or
+  `Sec-Fetch-Site: cross-site` gets a 403, and `Host` must be `localhost` or
+  an IP address. Otherwise a page you merely visit could spend the
+  configured key with a cross-site POST, or read replies through DNS
+  rebinding. (In zkapi mode the daemon already refuses requests with an
+  `Origin`, and lunarproxy passes the header on.) Command-line tools, SDKs
+  and agent harnesses are unaffected. To serve a browser-based client or a
+  named host in that configuration, set `--api-key`: the key is then the
+  only gate.
 
 ## Request stage logging
 

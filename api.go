@@ -73,13 +73,39 @@ func newUpstreamProxy(backend apiBackend) http.Handler {
 }
 
 func serveAPI(listen string, backend apiBackend, apiKey string, mc *modelCache, rewriter requestRewriter) (func(), error) {
+	server := &http.Server{
+		Addr:              listen,
+		Handler:           apiHandler(backend, apiKey, mc, rewriter),
+		ReadHeaderTimeout: 15 * time.Second,
+	}
+	listener, err := net.Listen("tcp", listen)
+	if err != nil {
+		return nil, fmt.Errorf("listen on %s: %w", listen, err)
+	}
+	go func() { _ = server.Serve(listener) }()
+	return func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = server.Shutdown(ctx)
+	}, nil
+}
+
+// apiHandler is the API's route table, separate from the listener so tests
+// can serve it directly.
+func apiHandler(backend apiBackend, apiKey string, mc *modelCache, rewriter requestRewriter) http.Handler {
 	rp := newUpstreamProxy(backend)
+	// guard keeps web pages out when a request needs no key and lunarproxy
+	// pays for it (see frontdoor.go); otherwise it is the identity.
+	guard := func(next http.Handler) http.Handler { return next }
+	if spendsForCaller(backend, apiKey) {
+		guard = browserGuard
+	}
 	mux := http.NewServeMux()
 	// /v1/models is served stale-while-revalidate from the caller's cache:
 	// the daemon's own list fetch runs through the transport tunnel and can
 	// take tens of seconds — too slow, and too fragile, to sit in front of a
 	// client's first call. Everything else under /v1 is proxied.
-	mux.Handle("/v1/models", withAuth(mc.handler(rp), apiKey))
+	mux.Handle("/v1/models", guard(withAuth(mc.handler(rp), apiKey)))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		state := map[string]any{
@@ -99,28 +125,13 @@ func serveAPI(listen string, backend apiBackend, apiKey string, mc *modelCache, 
 		}
 		_ = json.NewEncoder(w).Encode(state)
 	})
-	mux.Handle("/v1/", withAuth(requestLifecycle(rp, rewriter, stdoutSink(), mc), apiKey))
+	mux.Handle("/v1/", guard(withAuth(requestLifecycle(rp, rewriter, stdoutSink(), mc), apiKey)))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "not found; the API is under /v1"})
 	})
-
-	server := &http.Server{
-		Addr:              listen,
-		Handler:           mux,
-		ReadHeaderTimeout: 15 * time.Second,
-	}
-	listener, err := net.Listen("tcp", listen)
-	if err != nil {
-		return nil, fmt.Errorf("listen on %s: %w", listen, err)
-	}
-	go func() { _ = server.Serve(listener) }()
-	return func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = server.Shutdown(ctx)
-	}, nil
+	return mux
 }
 
 // upstreamError writes the proxy's standard 502 JSON shape.
