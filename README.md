@@ -202,7 +202,9 @@ on serve), and embedded Arti's state/cache (`~/.local/state/shadenet/arti`,
   while the daemon warms up; a stale list is served rather than failing
   during daemon restarts; the cache refreshes in the background every 10
   minutes; a cold miss passes the daemon's own non-200 status and body
-  through verbatim.
+  through verbatim. A direct endpoint reached with each caller's own key
+  (no `--direct-api-key`) is not cached: the list is fetched with the
+  caller's key, like any other request.
 - `GET /healthz` → `{"lunarproxy":"ok","zkapi":"reachable|down","transport":{...}}`.
 - Optional `Authorization: Bearer <api_key>` on `/v1/*` when configured.
 - In direct mode with `--direct-api-key` and no `--api-key`, `/v1/*` refuses

@@ -105,7 +105,17 @@ func apiHandler(backend apiBackend, apiKey string, mc *modelCache, rewriter requ
 	// the daemon's own list fetch runs through the transport tunnel and can
 	// take tens of seconds — too slow, and too fragile, to sit in front of a
 	// client's first call. Everything else under /v1 is proxied.
-	mux.Handle("/v1/models", guard(withAuth(mc.handler(rp), apiKey)))
+	//
+	// The cache fetches with lunarproxy's own credential. When there is none
+	// — a direct endpoint reached with each caller's own key — its fetch
+	// would go out with no key at all, and against an endpoint that requires
+	// one every caller would get the 401. Those requests are proxied like any
+	// other, with the caller's key.
+	models := mc.handler(rp)
+	if backend.direct && backend.upstreamKey == "" {
+		models = rp
+	}
+	mux.Handle("/v1/models", guard(withAuth(models, apiKey)))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		state := map[string]any{
